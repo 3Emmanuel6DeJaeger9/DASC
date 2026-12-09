@@ -2,29 +2,27 @@ package org.example;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 final class ClientObep {
-    private static final int LONGUEUR_MAX = 9999;
-    private static final int DELAI_CONNEXION = 5000;
-    private static final int DELAI_REPONSE = 10000;
-    private static final int DELAI_FILE_ATTENTE = 60000;
+    private final int delaiConnexion;
+    private final int delaiReponse;
 
     private Socket socket;
     private DataInputStream entree;
     private DataOutputStream sortie;
+
+    ClientObep(int delaiConnexion, int delaiReponse) {
+        this.delaiConnexion = delaiConnexion;
+        this.delaiReponse = delaiReponse;
+    }
 
     record Choix(int id, String libelle) {
         @Override
@@ -33,7 +31,7 @@ final class ClientObep {
         }
     }
 
-    record Listes(List<Choix> auteurs, List<Choix> sujets) {}
+    record Listes(List<Choix> auteurs, List<Choix> sujets, List<String> avertissements) {}
 
     static final class Refus extends Exception {
         Refus(String message) {
@@ -47,40 +45,24 @@ final class ClientObep {
         }
     }
 
-    Listes ouvrirSession(String hote, int port, String login, String motDePasse, Runnable enAttente)
+    Listes ouvrirSession(String hote, int port, String login, String motDePasse)
             throws IOException, Refus {
         socket = new Socket();
         try {
             try {
-                socket.connect(new InetSocketAddress(hote, port), DELAI_CONNEXION);
+                socket.connect(new InetSocketAddress(hote, port), delaiConnexion);
             } catch (IOException e) {
                 throw new IOException("Impossible de joindre le serveur " + hote + ":" + port + ".", e);
             }
 
-            socket.setSoTimeout(DELAI_REPONSE);
+            socket.setSoTimeout(delaiReponse);
             entree = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             sortie = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
-            envoyer("CONNECT");
-            String statut = recevoir();
-            if (statut.equals("CONNECT#WAIT")) {
-                enAttente.run();
-                socket.setSoTimeout(DELAI_FILE_ATTENTE);
-                try {
-                    statut = recevoir();
-                } catch (SocketTimeoutException e) {
-                    throw new IOException("Le serveur est encore occupé. Réessayez dans un instant.", e);
-                }
-                socket.setSoTimeout(DELAI_REPONSE);
-            }
-            if (statut.equals("CONNECT#FULL")) {
-                throw new Refus("La file d’attente du serveur est pleine. Réessayez dans un instant.");
-            }
-            if (!statut.equals("CONNECT#READY")) {
-                throw reponseInvalide();
-            }
-
             verifierOk(echanger("LOGIN", login, motDePasse));
-            return new Listes(lireListe("GET_AUTHORS", 3), lireListe("GET_SUBJECTS", 2));
+            List<String> avertissements = new ArrayList<>();
+            List<Choix> auteurs = lireListe("GET_AUTHORS", 3, avertissements);
+            List<Choix> sujets = lireListe("GET_SUBJECTS", 2, avertissements);
+            return new Listes(auteurs, sujets, avertissements);
         } catch (IOException | Refus e) {
             fermer();
             throw e;
@@ -133,8 +115,19 @@ final class ClientObep {
         }
     }
 
-    private List<Choix> lireListe(String commande, int champsParLigne) throws IOException, Refus {
-        String[] champs = echanger(commande);
+    private List<Choix> lireListe(String commande, int champsParLigne, List<String> avertissements)
+            throws IOException, Refus {
+        String[] champs;
+        try {
+            champs = echanger(commande);
+        } catch (Refus e) {
+            if (!estOuvert()) {
+                throw e;
+            }
+            // Comme dans Qt, le refus d'une liste n'empêche pas de charger l'autre.
+            avertissements.add(commande + " : " + e.getMessage());
+            return List.of();
+        }
         if (champs.length < 3 || !champs[1].equals("ok")) {
             throw reponseInvalide();
         }
@@ -153,6 +146,7 @@ final class ClientObep {
             }
             liste.add(new Choix(id, nom));
         }
+        trace(commande, nombre + " résultat(s)");
         return liste;
     }
 
@@ -163,9 +157,12 @@ final class ClientObep {
                 throw reponseInvalide();
             }
             if (champs[1].equals("-1")) {
+                trace(commande, "refus (-1)");
                 throw new Refus("Ajout refusé par le serveur. Vérifiez les données et les doublons.");
             }
-            return lireId(champs[1]);
+            int id = lireId(champs[1]);
+            trace(commande, "id=" + id);
+            return id;
         } catch (IOException e) {
             fermer();
             throw new AjoutIncertain(e);
@@ -176,19 +173,16 @@ final class ClientObep {
         if (champs.length != 2 || !champs[1].equals("ok")) {
             throw reponseInvalide();
         }
+        trace(champs[0], "ok");
+    }
+
+    private static void trace(String commande, String resultat) {
+        System.out.printf("[OBEP] [%s] %s : %s%n", Thread.currentThread().getName(), commande, resultat);
     }
 
     private String[] echanger(String commande, String... valeurs) throws IOException, Refus {
-        StringBuilder requete = new StringBuilder(commande);
-        for (String valeur : valeurs) {
-            requete.append('#').append(valeur.replace("%", "%25").replace("#", "%23")
-                    .replace("\r", "%0D").replace("\n", "%0A"));
-        }
-        envoyer(requete.toString());
-        String[] champs = recevoir().split("#", -1);
-        for (int i = 0; i < champs.length; i++) {
-            champs[i] = decoder(champs[i]);
-        }
+        TrameObep.envoyer(sortie, commande, valeurs);
+        String[] champs = TrameObep.recevoir(entree);
         if (champs.length < 2 || !(champs[0].equals(commande) || champs[0].equals("ERROR"))) {
             throw reponseInvalide();
         }
@@ -199,63 +193,13 @@ final class ClientObep {
             if (champs[2].equals("Authentification requise")) {
                 fermer();
             }
+            trace(commande, "refus (ko)");
             throw new Refus(champs[2]);
         }
         if (!champs[0].equals(commande)) {
             throw reponseInvalide();
         }
         return champs;
-    }
-
-    private void envoyer(String message) throws IOException {
-        byte[] octets = message.getBytes(StandardCharsets.UTF_8);
-        if (octets.length == 0 || octets.length > LONGUEUR_MAX) {
-            throw new IOException("La requête dépasse la taille autorisée par OBEP.");
-        }
-        // TCP1 attend quatre chiffres ASCII, puis les octets du message.
-        sortie.writeBytes(String.format(Locale.ROOT, "%04d", octets.length));
-        sortie.write(octets);
-        sortie.flush();
-    }
-
-    private String recevoir() throws IOException {
-        byte[] entete = new byte[4];
-        entree.readFully(entete);
-        int longueur = lireEntier(new String(entete, StandardCharsets.US_ASCII));
-        if (longueur < 1 || longueur > LONGUEUR_MAX) {
-            throw reponseInvalide();
-        }
-        byte[] octets = new byte[longueur];
-        entree.readFully(octets);
-        // Conserver les octets jusqu’au décodage des champs et de leurs échappements %XX.
-        return new String(octets, StandardCharsets.ISO_8859_1);
-    }
-
-    private static String decoder(String champ) throws IOException {
-        ByteArrayOutputStream octets = new ByteArrayOutputStream(champ.length());
-        for (int i = 0; i < champ.length(); i++) {
-            int octet = champ.charAt(i);
-            if (octet == '%') {
-                if (i + 2 >= champ.length()) {
-                    throw reponseInvalide();
-                }
-                int haut = Character.digit(champ.charAt(++i), 16);
-                int bas = Character.digit(champ.charAt(++i), 16);
-                if (haut < 0 || bas < 0) {
-                    throw reponseInvalide();
-                }
-                octet = haut * 16 + bas;
-            }
-            if (octet == 0) {
-                throw reponseInvalide();
-            }
-            octets.write(octet);
-        }
-        try {
-            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(octets.toByteArray())).toString();
-        } catch (CharacterCodingException e) {
-            throw reponseInvalide();
-        }
     }
 
     private static int lireEntier(String texte) throws IOException {

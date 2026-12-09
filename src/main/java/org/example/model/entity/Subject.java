@@ -1,0 +1,4 @@
+package org.example.model.entity;
+
+public record Subject(Integer id, String name) {
+}

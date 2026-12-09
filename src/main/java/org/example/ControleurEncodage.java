@@ -1,7 +1,6 @@
 package org.example;
 
 import javax.swing.JSpinner;
-import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
@@ -78,11 +77,7 @@ final class ControleurEncodage {
 
         Session session = new Session(identifiants.hote(), port, identifiants.login());
         executer("Connexion au serveur…", () -> client.ouvrirSession(session.hote(), session.port(),
-                identifiants.login(), identifiants.motDePasse(), () -> SwingUtilities.invokeLater(() -> {
-                    if (occupe && fenetre.isDisplayable()) {
-                        fenetre.afficherStatut("Serveur occupé. En attente d’une place…");
-                    }
-                })), listes -> {
+                identifiants.login(), identifiants.motDePasse()), listes -> {
             fenetre.reinitialiserSession();
             listes.auteurs().forEach(fenetre.auteurs::addItem);
             listes.sujets().forEach(fenetre.sujets::addItem);
@@ -95,6 +90,9 @@ final class ControleurEncodage {
             }
             derniereSession = session;
             fenetre.afficherStatut(CONNECTE);
+            if (!listes.avertissements().isEmpty()) {
+                fenetre.afficherErreur(String.join(System.lineSeparator(), listes.avertissements()));
+            }
         });
     }
 
