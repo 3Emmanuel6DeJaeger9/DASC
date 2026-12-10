@@ -4,10 +4,17 @@ import org.example.model.entity.CaddyItem;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 
 public final class CaddyItemDAO extends DAO<CaddyItem> {
     CaddyItemDAO(ConnectDB db) {
         super(db, "caddy_items", "SELECT t.* FROM caddy_items t");
+    }
+
+    public List<CaddyItem> duPanier(int caddyId) throws SQLException {
+        Filtres filtres = new Filtres();
+        filtres.egal("t.caddyId", caddyId);
+        return rechercher(filtres);
     }
 
     @Override

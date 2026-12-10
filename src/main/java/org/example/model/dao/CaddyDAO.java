@@ -5,10 +5,22 @@ import org.example.model.entity.Caddy;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.util.List;
 
 public final class CaddyDAO extends DAO<Caddy> {
     CaddyDAO(ConnectDB db) {
         super(db, "caddies", "SELECT t.* FROM caddies t");
+    }
+
+    public Caddy ouvertPour(int clientId) throws SQLException {
+        Filtres filtres = new Filtres();
+        filtres.egal("t.clientId", clientId);
+        filtres.egal("t.payed", false);
+        List<Caddy> paniers = rechercher(filtres);
+        if (paniers.size() > 1) {
+            throw new SQLException("Plusieurs paniers ouverts pour le même client.");
+        }
+        return paniers.isEmpty() ? null : paniers.getFirst();
     }
 
     @Override

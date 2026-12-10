@@ -36,6 +36,20 @@ public final class BookDAO extends DAO<Book> {
         return rechercher(filtres);
     }
 
+    public boolean reserver(int bookId, int quantite) throws SQLException {
+        return modifier("""
+                UPDATE books SET stock_quantity = stock_quantity - ?
+                WHERE id = ? AND stock_quantity >= ?
+                """, quantite, bookId, quantite);
+    }
+
+    public boolean restituer(int bookId, int quantite) throws SQLException {
+        return modifier("""
+                UPDATE books SET stock_quantity = stock_quantity + ?
+                WHERE id = ? AND stock_quantity IS NOT NULL
+                """, quantite, bookId);
+    }
+
     @Override
     Book lire(ResultSet rs) throws SQLException {
         Integer authorId = rs.getObject("author_id", Integer.class);

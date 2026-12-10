@@ -276,8 +276,8 @@ final class ControleurEncodage {
 
     private void quitter() {
         if (occupe) {
-            // La fermeture du processus libère aussi la socket pendant une attente réseau.
-            System.exit(0);
+            // Ne pas interrompre un ajout dont le résultat n'est pas encore connu.
+            fenetre.afficherStatut("Attendez la réponse du serveur avant de quitter.");
         } else if (client.estOuvert()) {
             fermetureDemandee = true;
             fermerSession();

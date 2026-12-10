@@ -4,10 +4,18 @@ import org.example.model.entity.Client;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.List;
 
 public final class ClientDAO extends DAO<Client> {
     ClientDAO(ConnectDB db) {
         super(db, "clients", "SELECT t.* FROM clients t");
+    }
+
+    public List<Client> rechercherParNom(String nom, String prenom) throws SQLException {
+        Filtres filtres = new Filtres();
+        filtres.egal("t.last_name", nom);
+        filtres.egal("t.first_name", prenom);
+        return rechercher(filtres);
     }
 
     @Override
