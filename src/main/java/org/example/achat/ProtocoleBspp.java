@@ -11,15 +11,16 @@ import org.example.model.entity.Client;
 
 import java.net.Socket;
 import java.sql.SQLException;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 public final class ProtocoleBspp implements Protocole {
     private final ConnectDB db;
     private final Logger logger;
     private final ServicePanier paniers;
-    private final Map<Socket, Integer> sessions = new ConcurrentHashMap<>();
+    private final Map<Socket, Integer> sessions = Collections.synchronizedMap(new HashMap<>());
 
     public ProtocoleBspp(ConnectDB db, Logger logger) {
         this.db = db;
@@ -70,20 +71,39 @@ public final class ProtocoleBspp implements Protocole {
                     succes ? "validé" : "refusé");
             return new ResultatPanier(succes);
         } catch (SQLException e) {
+            if (requete instanceof CLIENT) {
+                sessions.remove(socket);
+            }
             trace(socket, "Erreur JDBC, état SQL %s, code %d", e.getSQLState(), e.getErrorCode());
             return new Erreur("Opération impossible en base de données.");
         }
     }
 
     private Reponse identifier(Socket socket, CLIENT demande) throws SQLException {
-        // Une identification refusée ne doit jamais laisser le vendeur sur le client précédent.
-        sessions.remove(socket);
+        Reponse resultat = rechercherClient(socket, demande);
+        // Une seule section critique pour vérifier la disponibilité et attribuer le client.
+        // La recherche JDBC est déjà terminée avant de prendre ce verrou.
+        synchronized (sessions) {
+            sessions.remove(socket);
+            if (resultat instanceof NumeroClient numero) {
+                if (sessions.containsValue(numero.clientId())) {
+                    trace(socket, "CLIENT refusé, client=%d déjà pris en charge", numero.clientId());
+                    return new Erreur("Ce client est déjà pris en charge par un autre vendeur.");
+                }
+                sessions.put(socket, numero.clientId());
+                trace(socket, "CLIENT actif=%d", numero.clientId());
+            }
+        }
+        return resultat;
+    }
+
+    private Reponse rechercherClient(Socket socket, CLIENT demande) throws SQLException {
         if (!nomValide(demande.nom()) || !nomValide(demande.prenom())) {
             return new Erreur("Nom et prénom obligatoires, 20 caractères maximum chacun.");
         }
         String nom = demande.nom().strip();
         String prenom = demande.prenom().strip();
-        Reponse resultat = db.transaction(() -> {
+        return db.transaction(() -> {
             trace(socket, "CLIENT -> ClientDAO.rechercherParNom");
             List<Client> clients = db.clients.rechercherParNom(nom, prenom);
             if (clients.size() > 1) {
@@ -98,11 +118,6 @@ public final class ProtocoleBspp implements Protocole {
             trace(socket, "CLIENT -> ClientDAO.create");
             return new NumeroClient(db.clients.create(new Client(null, nom, prenom, null)));
         });
-        if (resultat instanceof NumeroClient numero) {
-            sessions.put(socket, numero.clientId());
-            trace(socket, "CLIENT actif=%d", numero.clientId());
-        }
-        return resultat;
     }
 
     private static boolean nomValide(String texte) {

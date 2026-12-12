@@ -17,11 +17,15 @@ import java.net.InetAddress;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.*;
 
 public class BsppTest {
+    private static final Erreur OCCUPE = new Erreur("Ce client est déjà pris en charge par un autre vendeur.");
     private static final InetAddress LOCAL = InetAddress.getLoopbackAddress();
     private static final String BASE = "jdbc:h2:mem:;MODE=MySQL;INIT=RUNSCRIPT FROM 'classpath:schema-v1.sql'";
     private final ConcurrentLinkedQueue<String> traces = new ConcurrentLinkedQueue<>();
@@ -91,18 +95,94 @@ public class BsppTest {
              ConnexionBspp b = connecter(serveur);
              var vendeurs = Executors.newFixedThreadPool(2)) {
             CLIENT creation = new CLIENT("Dupont", "Paul", true);
-            var premier = vendeurs.submit(() -> a.echanger(creation));
-            var second = vendeurs.submit(() -> b.echanger(creation));
-            NumeroClient client = (NumeroClient) premier.get();
-            assertEquals(client, second.get());
+            var depart = new CyclicBarrier(2);
+            var premier = vendeurs.submit(() -> {
+                depart.await();
+                return a.echanger(creation);
+            });
+            var second = vendeurs.submit(() -> {
+                depart.await();
+                return b.echanger(creation);
+            });
+            var resultatA = premier.get();
+            var resultatB = second.get();
+            boolean aAccepte = resultatA instanceof NumeroClient;
+            assertEquals(OCCUPE, aAccepte ? resultatB : resultatA);
+            NumeroClient client = (NumeroClient) (aAccepte ? resultatA : resultatB);
             assertEquals(1, db.clients.load().size());
+            ConnexionBspp actif = aAccepte ? a : b;
+            ConnexionBspp refuse = aAccepte ? b : a;
+            assertTrue(refuse.echanger(new SELECT_BOOK(null)) instanceof Erreur);
             var refus = new ResultatPanier(false);
-            assertEquals(refus, a.echanger(new ADD_CADDY_ITEM(1, 2)));
-            assertEquals(refus, a.echanger(new DEL_CADDY_ITEM(1, 1)));
-            assertEquals(refus, a.echanger(new CANCEL_CADDY(client.clientId())));
-            assertEquals(refus, a.echanger(new PAY_CADDY(client.clientId())));
+            assertEquals(refus, actif.echanger(new ADD_CADDY_ITEM(1, 2)));
+            assertEquals(refus, actif.echanger(new DEL_CADDY_ITEM(1, 1)));
+            assertEquals(refus, actif.echanger(new CANCEL_CADDY(client.clientId())));
+            assertEquals(refus, actif.echanger(new PAY_CADDY(client.clientId())));
+            assertEquals(OCCUPE, refuse.echanger(creation));
             assertTrue(db.caddies.load().isEmpty());
             assertTrue(db.caddyItems.load().isEmpty());
+        }
+    }
+
+    @Test(timeout = 15000)
+    public void secondVendeurNePeutNiModifierNiPayerLaVente() throws Exception {
+        try (ConnectDB db = new ConnectDB(BASE, "sa", "");
+             ServeurTCP serveur = ServeurAchat.demarrer(LOCAL, 0, 2, db, journal);
+             ConnexionBspp a = connecter(serveur);
+             ConnexionBspp b = connecter(serveur)) {
+            int id = db.clients.create(new Client(null, "Martin", "Léa", null));
+            CLIENT demande = new CLIENT("Martin", "Léa", false);
+            int livre = db.books.create(new Book(null, null, null, "Java", "A", 120, 3,
+                    new BigDecimal("10.00"), 2026));
+            int autre = db.books.create(new Book(null, null, null, "SQL", "B", 80, 1,
+                    new BigDecimal("7.50"), 2026));
+            var ok = new ResultatPanier(true);
+            var refus = new ResultatPanier(false);
+            assertEquals(new NumeroClient(id), a.echanger(demande));
+            assertEquals(ok, a.echanger(new ADD_CADDY_ITEM(livre, 1)));
+            assertEquals(OCCUPE, b.echanger(demande));
+            assertEquals(OCCUPE, b.echanger(new CLIENT("Martin", "Léa", true)));
+            assertEquals(refus, b.echanger(new ADD_CADDY_ITEM(autre, 1)));
+            assertEquals(refus, b.echanger(new DEL_CADDY_ITEM(livre, 1)));
+            assertEquals(refus, b.echanger(new PAY_CADDY(id)));
+            assertEquals(refus, b.echanger(new CANCEL_CADDY(id)));
+            assertEquals(ok, a.echanger(new PAY_CADDY(id)));
+            assertEquals(1, db.caddies.load().size());
+            assertTrue(db.caddies.load().getFirst().payed());
+            assertEquals(new BigDecimal("10.00"), db.caddies.load().getFirst().amount());
+            assertEquals(1, db.caddyItems.load().size());
+            assertEquals(livre, (int) db.caddyItems.load().getFirst().bookId());
+            assertEquals(1, (int) db.books.getById(autre).stockQuantity());
+
+            assertEquals(new NumeroClient(id), b.echanger(demande));
+            assertEquals(ok, b.echanger(new ADD_CADDY_ITEM(autre, 1)));
+            assertEquals(ok, b.echanger(new DEL_CADDY_ITEM(autre, 1)));
+            assertEquals(OCCUPE, a.echanger(demande));
+            assertEquals(ok, b.echanger(new CANCEL_CADDY(id)));
+            assertEquals(new NumeroClient(id), a.echanger(demande));
+        }
+    }
+
+    @Test(timeout = 15000)
+    public void deconnexionLibereLeClient() throws Exception {
+        CountDownLatch liberation = new CountDownLatch(1);
+        Logger suivi = message -> {
+            journal.Trace(message);
+            if (message.contains("Session du client") && message.contains("libérée")) {
+                liberation.countDown();
+            }
+        };
+        try (ConnectDB db = new ConnectDB(BASE, "sa", "");
+             ServeurTCP serveur = ServeurAchat.demarrer(LOCAL, 0, 2, db, suivi);
+             ConnexionBspp b = connecter(serveur)) {
+            CLIENT demande = new CLIENT("Dupont", "Paul", true);
+            NumeroClient numero;
+            try (ConnexionBspp a = connecter(serveur)) {
+                numero = (NumeroClient) a.echanger(demande);
+                assertEquals(OCCUPE, b.echanger(demande));
+            }
+            assertTrue(liberation.await(3, TimeUnit.SECONDS));
+            assertEquals(numero, b.echanger(demande));
         }
     }
 }

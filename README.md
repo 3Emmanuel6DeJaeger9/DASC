@@ -66,7 +66,7 @@ Pour un essai manuel, copier les deux fichiers Achat sous les noms `config/serve
 4. **Vider le panier** envoie un `DEL_CADDY_ITEM` par ligne et conserve la session. Si un retrait échoue, les retraits confirmés restent visibles dans le résultat et la séquence s’arrête. **Annuler la session** envoie `CANCEL_CADDY`. Avant tout ajout, le serveur répond faux faute de panier et le client ferme alors la connexion. **Valider le paiement** envoie `PAY_CADDY` une fois le règlement effectué. La fenêtre revient à l’accueil après paiement ou annulation.
 5. Pour vérifier le parcours Swing par TCP sur H2, lancer `ClientAchatTest` ou `mvn -Dtest=ClientAchatTest test`. Pour les transactions seules, lancer `PanierTest`.
 
-Le panier affiché suit les opérations confirmées sur ce poste. Les six commandes BSPP ne permettent pas de relire un panier déjà ouvert. Utiliser un seul poste par client. Après une coupure, vérifier la vente en base avant de la reprendre, surtout si la réponse au paiement manque.
+Le panier affiché suit les opérations confirmées sur ce poste. Les six commandes BSPP ne permettent pas de relire un panier déjà ouvert. Le serveur réserve chaque numéro de client à une seule connexion. Si deux vendeurs demandent le même client, un seul est accepté, même en cochant **Nouveau client**. L’autre reste à l’accueil avec un message de refus. Vider le panier conserve cette réservation. Le paiement, l’annulation réussie ou la déconnexion détectée par le serveur libèrent le numéro. Après une coupure, vérifier la vente en base avant de la reprendre, surtout si la réponse au paiement manque.
 
 ## Vérifier les DAO
 

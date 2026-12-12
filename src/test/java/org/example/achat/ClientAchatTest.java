@@ -1,6 +1,7 @@
 package org.example.achat;
 
 import ServeurGeneriqueTCP.ServeurTCP;
+import org.example.bspp.BSPP.*;
 import org.example.model.dao.ConnectDB;
 import org.example.model.entity.Book;
 import org.example.model.entity.Client;
@@ -189,6 +190,32 @@ public class ClientAchatTest {
         action(() -> vue.annuler.doClick(0));
         verifierAccueil();
         assertEquals(paye, db.caddies.getById(paye.id()));
+    }
+
+    @Test(timeout = 15000)
+    public void accueilRefusePuisAutoriseApresAnnulation() throws Exception {
+        try (ConnexionBspp autre = new ConnexionBspp(InetAddress.getLoopbackAddress().getHostAddress(),
+                serveur.getPort(), 3000, 5000)) {
+            assertEquals(new NumeroClient(client), autre.echanger(new CLIENT("Martin", "Léa", false)));
+            assertEquals(new ResultatPanier(true), autre.echanger(new ADD_CADDY_ITEM(java, 1)));
+            action(() -> {
+                vue.nom.setText("Martin");
+                vue.prenom.setText("Léa");
+                vue.accueillir.doClick(0);
+            });
+            SwingUtilities.invokeAndWait(() -> {
+                assertTrue(vue.message.getText().contains("déjà pris en charge"));
+                assertTrue(vue.accueillir.isEnabled());
+                assertFalse(vue.rechercher.isEnabled());
+                assertFalse(vue.payer.isEnabled());
+                assertEquals(0, vue.panier.getRowCount());
+            });
+            assertEquals(new ResultatPanier(true), autre.echanger(new CANCEL_CADDY(client)));
+            action(() -> vue.accueillir.doClick(0));
+            SwingUtilities.invokeAndWait(() -> assertTrue(vue.rechercher.isEnabled()));
+            action(() -> vue.annuler.doClick(0));
+            verifierAccueil();
+        }
     }
 
     @Test(timeout = 15000)
